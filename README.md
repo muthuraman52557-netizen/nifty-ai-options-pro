@@ -49,9 +49,15 @@ Covered-call and protective-put charts assume that the stock leg was purchased a
     optionscope/pricing.py     Black–Scholes pricing and payoff calculations
     optionscope/groww_client.py Groww live-data adapter
     optionscope/paper.py       Local paper account
+    tradingview/OptionScope.pine TradingView Pine Script indicator
     requirements.txt           Runtime dependencies
+
+## TradingView Pine Script
+
+Open tradingview/OptionScope.pine in TradingView's Pine Editor, save it as an indicator, and add it to a chart. It calculates model price and Greeks from the chart's selected price source and plots the selected position's expiration P/L at each chart price.
+
+Set the strike, time, volatility, rate, option type, position type, and position quantity in the indicator settings. Position quantity is the number of instrument units, so enter the current contract lot quantity yourself when modeling a lot. The normal CDF uses a standard polynomial approximation. The script does not call Groww, fetch an option chain, or place broker orders.
 
 ## License
 
 MIT. See LICENSE.
-
