@@ -1,0 +1,113 @@
+//@version=6
+indicator("OptionScope — Model & Expiry Payoff", "OptionScope", overlay = false, precision = 2)
+
+// Educational European Black–Scholes model. This script reads the chart's selected
+// price source and does not call Groww or place broker orders.
+
+float spot = input.source(close, "Underlying price source")
+float strike = input.float(100.0, "Strike", minval = 0.01, step = 1.0)
+int expiryDays = input.int(45, "Days to expiry", minval = 1, maxval = 3650)
+float volatilityPct = input.float(30.0, "Implied volatility (%)", minval = 0.1, maxval = 500.0, step = 0.1)
+float ratePct = input.float(4.0, "Risk-free rate (%)", minval = -20.0, maxval = 100.0, step = 0.1)
+string greekSide = input.string("Call", "Show model Greeks for", options = ["Call", "Put"])
+
+string positionType = input.string(
+     "Long call",
+     "Expiry payoff position",
+     options = ["Long call", "Long put", "Covered call", "Protective put"]
+ )
+bool useModelPremium = input.bool(true, "Use theoretical premium for payoff")
+float manualPremium = input.float(5.0, "Manual option premium", minval = 0.0, step = 0.05)
+float positionUnits = input.float(1.0, "Position quantity (instrument units)", minval = 0.01, step = 1.0)
+
+normalCdf(float x) =>
+    float absX = math.abs(x)
+    float t = 1.0 / (1.0 + 0.2316419 * absX)
+    float density = 0.3989422804014327 * math.exp(-0.5 * absX * absX)
+    float tail = density * t * (
+         0.319381530 +
+         t * (-0.356563782 +
+         t * (1.781477937 +
+         t * (-1.821255978 + t * 1.330274429)))
+     )
+    x >= 0.0 ? 1.0 - tail : tail
+
+normalPdf(float x) =>
+    0.3989422804014327 * math.exp(-0.5 * x * x)
+
+blackScholes(float s, float k, float years, float sigma, float rate, bool isCall) =>
+    float rootT = math.sqrt(years)
+    float d1 = (math.log(s / k) + (rate + 0.5 * sigma * sigma) * years) / (sigma * rootT)
+    float d2 = d1 - sigma * rootT
+    float discount = math.exp(-rate * years)
+    float density = normalPdf(d1)
+    float callPrice = s * normalCdf(d1) - k * discount * normalCdf(d2)
+    float putPrice = k * discount * normalCdf(-d2) - s * normalCdf(-d1)
+    float delta = isCall ? normalCdf(d1) : normalCdf(d1) - 1.0
+    float gamma = density / (s * sigma * rootT)
+    float thetaYear = isCall
+         ? -(s * density * sigma) / (2.0 * rootT) - rate * k * discount * normalCdf(d2)
+         : -(s * density * sigma) / (2.0 * rootT) + rate * k * discount * normalCdf(-d2)
+    float vegaPerPoint = s * density * rootT / 100.0
+    float rhoPerPoint = isCall
+         ? k * years * discount * normalCdf(d2) / 100.0
+         : -k * years * discount * normalCdf(-d2) / 100.0
+    [isCall ? callPrice : putPrice, delta, gamma, thetaYear / 365.0, vegaPerPoint, rhoPerPoint]
+
+float years = expiryDays / 365.0
+float volatility = volatilityPct / 100.0
+float rate = ratePct / 100.0
+float safeSpot = math.max(spot, 0.000001)
+
+[callPrice, callDelta, callGamma, callTheta, callVega, callRho] =
+     blackScholes(safeSpot, strike, years, volatility, rate, true)
+[putPrice, putDelta, putGamma, putTheta, putVega, putRho] =
+     blackScholes(safeSpot, strike, years, volatility, rate, false)
+
+float modelPrice = greekSide == "Call" ? callPrice : putPrice
+float delta = greekSide == "Call" ? callDelta : putDelta
+float gamma = greekSide == "Call" ? callGamma : putGamma
+float thetaDaily = greekSide == "Call" ? callTheta : putTheta
+float vegaPerPoint = greekSide == "Call" ? callVega : putVega
+float rhoPerPoint = greekSide == "Call" ? callRho : putRho
+
+bool usesCallPremium = positionType == "Long call" or positionType == "Covered call"
+float payoffPremium = useModelPremium ? (usesCallPremium ? callPrice : putPrice) : manualPremium
+float callIntrinsic = math.max(spot - strike, 0.0)
+float putIntrinsic = math.max(strike - spot, 0.0)
+float expiryPayoff = switch positionType
+    "Long call" => (callIntrinsic - payoffPremium) * positionUnits
+    "Long put" => (putIntrinsic - payoffPremium) * positionUnits
+    "Covered call" => (spot - strike + payoffPremium - callIntrinsic) * positionUnits
+    "Protective put" => (spot + putIntrinsic - strike - payoffPremium) * positionUnits
+    => na
+
+plot(expiryPayoff, "Expiry P/L at chart price", color = expiryPayoff >= 0.0 ? color.teal : color.red, linewidth = 2)
+hline(0.0, "Break-even P/L", color = color.gray)
+plot(modelPrice, "Theoretical option premium", display = display.data_window)
+plot(delta, "Delta", display = display.data_window)
+plot(gamma, "Gamma", display = display.data_window)
+plot(thetaDaily, "Theta per calendar day", display = display.data_window)
+plot(vegaPerPoint, "Vega per volatility point", display = display.data_window)
+plot(rhoPerPoint, "Rho per rate point", display = display.data_window)
+
+var table summary = table.new(position.top_right, 2, 9, border_width = 1)
+if barstate.islast
+    table.cell(summary, 0, 0, "OptionScope", text_color = color.white, bgcolor = color.rgb(35, 75, 110))
+    table.cell(summary, 1, 0, "Model estimate", text_color = color.white, bgcolor = color.rgb(35, 75, 110))
+    table.cell(summary, 0, 1, "Chart price")
+    table.cell(summary, 1, 1, str.tostring(spot, format.mintick) + " " + syminfo.currency)
+    table.cell(summary, 0, 2, greekSide + " model price")
+    table.cell(summary, 1, 2, str.tostring(modelPrice, "#.####"))
+    table.cell(summary, 0, 3, "Delta")
+    table.cell(summary, 1, 3, str.tostring(delta, "#.####"))
+    table.cell(summary, 0, 4, "Gamma")
+    table.cell(summary, 1, 4, str.tostring(gamma, "#.######"))
+    table.cell(summary, 0, 5, "Theta / day")
+    table.cell(summary, 1, 5, str.tostring(thetaDaily, "#.####"))
+    table.cell(summary, 0, 6, "Vega / 1 vol point")
+    table.cell(summary, 1, 6, str.tostring(vegaPerPoint, "#.####"))
+    table.cell(summary, 0, 7, "Rho / 1 rate point")
+    table.cell(summary, 1, 7, str.tostring(rhoPerPoint, "#.####"))
+    table.cell(summary, 0, 8, "Payoff premium")
+    table.cell(summary, 1, 8, str.tostring(payoffPremium, "#.####"))
